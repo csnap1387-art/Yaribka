@@ -8090,6 +8090,12 @@ function v21PhaseLabel() {
     }, 700);
   })();
 
+  // bridge for the zombie mode (it lives in its own script)
+  window.pkBridge = {
+    tone: playTone,
+    pay: n => { accState.money += n; saveAccState(); renderAccUI(); showToast('💵 +' + n); },
+    look: () => ({ color: myColor, pants: myPants })
+  };
   const charBtn = document.createElement('button');
   charBtn.type = 'button'; charBtn.textContent = '👤 کارەکتەرەکەم';
   charBtn.style.cssText = 'position:fixed;left:10px;bottom:calc(env(safe-area-inset-bottom,0px) + 8px);z-index:40;padding:10px 14px;border:0;border-radius:999px;background:#d4a23a;color:#23283a;font:700 14px inherit;';
@@ -8112,6 +8118,7 @@ function v21PhaseLabel() {
     const t = clock.getElapsedTime();
     const dt = t - lastT;
     lastT = t;
+    if (window.pkZOn) return; // zombie mode draws its own screen
 
     if (autoRotate && !isDragging) orbitAngle += dt * 0.24;
 
@@ -11375,6 +11382,324 @@ body:not(.in-lobby) #v10-pu button{flex:0 0 auto!important;min-width:58px;min-he
     const inp = body.querySelector('input'); if (inp && typed) inp.value = typed; if (inp && focused) inp.focus();
   }
   render();
+})();
+</script>
+<script>
+/* ===== ZOMBIE MODE — stage 1 (offline). Self-contained: own scene, renderer and loop. ===== */
+(function () {
+  const T = window.THREE, row = document.getElementById('pk-games');
+  if (!T || !row) return;
+  const css = document.createElement('style');
+  css.textContent = `#pk-games{grid-template-columns:repeat(3,1fr)!important}
+  #zb{position:fixed;inset:0;z-index:2147483000;background:#0a1020;color:#fff;direction:rtl;font-family:inherit;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;overflow:hidden}
+  #zb[hidden],#zb [hidden]{display:none!important}
+  #zb canvas.v{position:absolute;inset:0;width:100%;height:100%;display:block}
+  #zb button{font-family:inherit;font-weight:900;color:#fff;border:1px solid #ffffff3d;background:#111a33cc;border-radius:16px;touch-action:none}
+  #zb .top{position:absolute;top:calc(env(safe-area-inset-top,0px) + 6px);left:8px;right:8px;display:flex;justify-content:space-between;align-items:flex-start;gap:6px;pointer-events:none;direction:ltr}
+  #zb .top>*{pointer-events:auto}
+  #zb .info{direction:rtl;text-align:center;font-weight:900;font-size:14px;background:#0009;border-radius:14px;padding:5px 12px;line-height:1.6}
+  #zb .hp{width:150px;height:10px;background:#3b0d0d;border-radius:9px;overflow:hidden;margin:2px auto}#zb .hp i{display:block;height:100%;background:#22c55e}
+  #zb .quit{min-height:36px;padding:0 12px;font-size:13px}
+  #zb .map{width:104px;height:104px;border-radius:14px;border:1px solid #ffffff44;background:#000a}
+  #zb .fire{position:absolute;right:calc(env(safe-area-inset-right,0px) + 22px);bottom:calc(env(safe-area-inset-bottom,0px) + 22px);width:92px;height:92px;border-radius:50%;background:#dc2626cc;font-size:34px}
+  #zb .rel{position:absolute;right:calc(env(safe-area-inset-right,0px) + 126px);bottom:calc(env(safe-area-inset-bottom,0px) + 16px);width:64px;height:64px;border-radius:50%;font-size:24px}
+  #zb .stick{position:absolute;left:calc(env(safe-area-inset-left,0px) + 22px);bottom:calc(env(safe-area-inset-bottom,0px) + 22px);width:112px;height:112px;border-radius:50%;border:2px solid #ffffff55;background:#ffffff14;pointer-events:none}
+  #zb .stick i{position:absolute;left:32px;top:32px;width:44px;height:44px;border-radius:50%;background:#ffffffaa}
+  #zb .msg{position:absolute;top:30%;left:0;right:0;text-align:center;font-size:26px;font-weight:900;text-shadow:0 3px 8px #000;pointer-events:none}
+  #zb .red{position:absolute;inset:0;pointer-events:none;box-shadow:inset 0 0 90px 30px #ff0000aa;opacity:0}
+  #zb .panel{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#050914d9;padding:12px}
+  #zb .card{background:#141d38;border:1px solid #ffffff33;border-radius:20px;padding:14px 18px;width:min(420px,100%);max-height:100%;overflow:auto;text-align:center;line-height:1.9;font-size:14px;touch-action:pan-y}
+  #zb .card h2{margin:0 0 4px;font-size:22px}#zb .card button{min-height:46px;padding:0 18px;margin:6px 4px 0;font-size:15px}#zb .card .go{background:#16a34a}`;
+  document.head.appendChild(css);
+  const root = document.createElement('div'); root.id = 'zb'; root.hidden = true;
+  root.innerHTML = `<canvas class="v"></canvas><div class="red"></div><div class="msg"></div>
+    <div class="top"><button type="button" class="quit">✕ دەرچوون</button><div class="info"><div class="t1"></div><div class="hp"><i></i></div><div class="t2"></div></div><canvas class="map" width="104" height="104"></canvas></div>
+    <div class="stick"><i></i></div><button type="button" class="rel">🔄</button><button type="button" class="fire">🔫</button>
+    <div class="panel"><div class="card"></div></div>`;
+  document.body.appendChild(root);
+  const $ = s => root.querySelector(s), view = $('canvas.v'), mapC = $('.map').getContext('2d'), panel = $('.panel'), card = $('.card');
+
+  const card3 = document.createElement('button');
+  card3.type = 'button'; card3.className = 'pk-game'; card3.innerHTML = '<span>🧟</span>زۆمبی';
+  row.appendChild(card3);
+  card3.addEventListener('click', e => { e.stopPropagation(); openMode(); });
+
+  const HALF = 140, CELL = 28, STREET = 10, GUN = { mag: 12, gap: 0.26, reload: 1.3, range: 34 }, WAVES = 10;
+  let ren, scene, cam, lamp, hero, flash, blocks = [], zombies = [], drops = [], tracers = [], G = null, raf = 0, last = 0, wasLobby = true;
+  const mats = {}, geos = {};
+  const mat = (c, o) => mats[c + (o ? JSON.stringify(o) : '')] || (mats[c + (o ? JSON.stringify(o) : '')] = new T.MeshLambertMaterial(Object.assign({ color: c }, o)));
+  const geo = (w, h, d) => geos[w + ',' + h + ',' + d] || (geos[w + ',' + h + ',' + d] = new T.BoxGeometry(w, h, d));
+  const part = (par, w, h, d, m, x, y, z) => { const o = new T.Mesh(geo(w, h, d), m); o.position.set(x, y, z); par.add(o); return o; };
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const tone = (f, d, ty, v) => window.pkBridge?.tone(f, d, ty, v);
+
+  function windowsTex() {
+    const c = document.createElement('canvas'); c.width = 128; c.height = 128; const g = c.getContext('2d');
+    g.fillStyle = '#000'; g.fillRect(0, 0, 128, 128);
+    for (let y = 8; y < 120; y += 22) for (let x = 8; x < 120; x += 24) { g.fillStyle = Math.random() < 0.28 ? (Math.random() < 0.5 ? '#ffd27a' : '#9fd0ff') : '#0c1220'; g.fillRect(x, y, 13, 13); }
+    return new T.CanvasTexture(c);
+  }
+  function inst(g, m, list) {
+    const mesh = new T.InstancedMesh(g, m, list.length), o = new T.Object3D(), col = new T.Color();
+    list.forEach((p, i) => { o.position.set(p.x, p.y, p.z); o.scale.set(p.sx || 1, p.sy || 1, p.sz || 1); o.rotation.set(0, p.r || 0, 0); o.updateMatrix(); mesh.setMatrixAt(i, o.matrix); if (p.c !== undefined) mesh.setColorAt(i, col.setHex(p.c)); });
+    mesh.frustumCulled = false; scene.add(mesh); return mesh;
+  }
+  function build() {
+    ren = new T.WebGLRenderer({ canvas: view, antialias: window.pkQuality !== 'low', powerPreference: 'high-performance' });
+    scene = new T.Scene(); scene.background = new T.Color(0x0b1228); scene.fog = new T.Fog(0x0b1228, 22, 88);
+    cam = new T.PerspectiveCamera(62, 1, 1.4, 120);
+    scene.add(new T.HemisphereLight(0x8fa6e0, 0x2a2438, 0.85));
+    const moon = new T.DirectionalLight(0xaabfff, 0.5); moon.position.set(20, 40, 10); scene.add(moon);
+    lamp = new T.PointLight(0xffd9a0, 0.9, 22); scene.add(lamp);
+    const ground = new T.Mesh(new T.PlaneGeometry(HALF * 2 + 40, HALF * 2 + 40), mat(0x232838)); ground.rotation.x = -Math.PI / 2; scene.add(ground);
+    const walks = [], towers = [], lines = [], poles = [], bulbs = [], cars = [], tops = [];
+    const cols = [0x6b5b7b, 0x4f6d8a, 0x8a5a52, 0x55705c, 0x7a7466, 0x5a6070];
+    for (let gx = -HALF; gx < HALF; gx += CELL) for (let gz = -HALF; gz < HALF; gz += CELL) {
+      const cx = gx + CELL / 2, cz = gz + CELL / 2, side = CELL - STREET;
+      walks.push({ x: cx, y: 0.05, z: cz, sx: side + 1.6, sz: side + 1.6 });
+      for (let i = -1; i <= 1; i += 2) { lines.push({ x: gx, y: 0.02, z: cz + i * 6 }); lines.push({ x: cx + i * 6, y: 0.02, z: gz, r: Math.PI / 2 }); }
+      poles.push({ x: gx + STREET / 2 + 0.3, y: 3, z: gz + STREET / 2 + 0.3 }); bulbs.push({ x: gx + STREET / 2 + 0.3, y: 6.1, z: gz + STREET / 2 + 0.3 });
+      if (Math.abs(cx) < CELL && Math.abs(cz) < CELL && cx > 0 && cz > 0) continue; // one open square near the start
+      const n = Math.random() < 0.45 ? 2 : 1;
+      for (let k = 0; k < n; k++) {
+        const w = n === 2 ? side / 2 - 1 : side - 2, d = side - 2, h = rnd(7, 20), x = n === 2 ? cx + (k ? 1 : -1) * (side / 4) : cx;
+        towers.push({ x, y: h / 2, z: cz, sx: w, sy: h, sz: d, c: cols[Math.random() * cols.length | 0] });
+        tops.push({ x, y: h + 0.3, z: cz, sx: w + 0.6, sz: d + 0.6 });
+        blocks.push({ x0: x - w / 2, x1: x + w / 2, z0: cz - d / 2, z1: cz + d / 2 });
+      }
+    }
+    for (let i = 0; i < 46; i++) { // wrecked cars on the streets
+      const along = Math.random() < 0.5, line = -HALF + CELL * (1 + (Math.random() * (HALF * 2 / CELL - 1) | 0)), t = rnd(-HALF + 8, HALF - 8), off = (Math.random() < 0.5 ? -1 : 1) * 3;
+      const x = along ? line + off : t, z = along ? t : line + off;
+      if (Math.hypot(x, z) < 8) continue;
+      cars.push({ x, y: 0.7, z, r: along ? 0 : Math.PI / 2, c: [0xb23b3b, 0x2f6fb2, 0xc9a227, 0x6f7785][i % 4] });
+      const hw = along ? 1.1 : 2.1, hd = along ? 2.1 : 1.1; blocks.push({ x0: x - hw, x1: x + hw, z0: z - hd, z1: z + hd });
+    }
+    inst(geo(1, 0.1, 1), mat(0x3b4154), walks);
+    const tex = windowsTex(); inst(geo(1, 1, 1), new T.MeshLambertMaterial({ emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.55 }), towers);
+    inst(geo(1, 0.6, 1), mat(0x1b2030), tops);
+    inst(geo(0.25, 0.02, 3), mat(0x8d8a5a), lines);
+    inst(geo(0.22, 6, 0.22), mat(0x2b2f3e), poles);
+    inst(new T.SphereGeometry(0.38, 8, 6), new T.MeshBasicMaterial({ color: 0xffe2a0 }), bulbs);
+    inst(geo(2.1, 0.9, 4.1), mat(0xffffff), cars);
+    inst(geo(1.8, 0.7, 2), mat(0x141a28), cars.map(c => Object.assign({}, c, { y: 1.45, c: undefined })));
+    const W = HALF * 2 + 4, wall = mat(0x2a3150);
+    [[0, -HALF - 1, W, 2], [0, HALF + 1, W, 2], [-HALF - 1, 0, 2, W], [HALF + 1, 0, 2, W]].forEach(([x, z, w, d]) => part(scene, w, 5, d, wall, x, 2.5, z));
+    const moonBall = new T.Mesh(new T.SphereGeometry(3, 16, 12), new T.MeshBasicMaterial({ color: 0xe8efff, fog: false })); moonBall.position.set(30, 45, -80); scene.add(moonBall);
+  }
+
+  function person(skin, shirt, pants, zombie) {
+    const g = new T.Group(), body = new T.Group(); g.add(body);
+    const s = mat(skin), sh = mat(shirt), pa = mat(pants);
+    part(body, 1.1, 1.2, 0.6, sh, 0, 1.75, 0); part(body, 0.85, 0.85, 0.85, s, 0, 2.8, 0);
+    part(body, 0.9, 0.25, 0.9, mat(zombie ? 0x2c3b22 : 0x17120f), 0, 3.3, 0);
+    const eye = zombie ? new T.MeshBasicMaterial({ color: 0xff3b3b }) : mat(0x111111);
+    [-0.19, 0.19].forEach(x => part(body, 0.14, 0.14, 0.05, eye, x, 2.86, 0.44));
+    const limb = (x, y, w, h, m) => { const p = new T.Group(); p.position.set(x, y, 0); body.add(p); part(p, w, h, w, m, 0, -h / 2, 0); return p; };
+    g.legs = [limb(-0.29, 1.15, 0.45, 1.15, pa), limb(0.29, 1.15, 0.45, 1.15, pa)];
+    g.arms = [limb(-0.74, 2.3, 0.34, 1.1, zombie ? s : sh), limb(0.74, 2.3, 0.34, 1.1, zombie ? s : sh)];
+    if (zombie) g.arms.forEach(a => a.rotation.x = -1.4);
+    g.body = body; return g;
+  }
+
+  const hit = (x, z, r) => Math.abs(x) > HALF - r || Math.abs(z) > HALF - r || blocks.some(b => x > b.x0 - r && x < b.x1 + r && z > b.z0 - r && z < b.z1 + r);
+  function step(o, dx, dz, r) { let moved = false; if (dx && !hit(o.x + dx, o.z, r)) { o.x += dx; moved = true; } if (dz && !hit(o.x, o.z + dz, r)) { o.z += dz; moved = true; } return moved; }
+  function sees(x0, z0, x1, z1) { const d = Math.hypot(x1 - x0, z1 - z0), n = Math.ceil(d / 0.8); for (let i = 1; i < n; i++) if (hit(x0 + (x1 - x0) * i / n, z0 + (z1 - z0) * i / n, 0)) return false; return true; }
+
+  function spawn(fast) {
+    for (let i = 0; i < 40; i++) {
+      const a = rnd(0, 6.283), d = rnd(24, 46), x = G.x + Math.cos(a) * d, z = G.z + Math.sin(a) * d;
+      if (hit(x, z, 0.8)) continue;
+      const m = person(fast ? 0x9fd36a : 0x6fae5a, fast ? 0xc2571f : [0x54486b, 0x3f5d63, 0x6a4a3a][Math.random() * 3 | 0], 0x2c2f3d, true);
+      m.position.set(x, 0, z); scene.add(m);
+      zombies.push({ m, x, z, fast, hp: fast ? 2 : 3, speed: fast ? rnd(4.2, 4.8) : rnd(2.1, 2.9), bite: 0, side: 0, sideT: 0, ph: rnd(0, 6), dead: 0, flash: 0 });
+      return true;
+    }
+    return false;
+  }
+  function nextWave() {
+    G.wave++; G.queue = 4 + G.wave * 3; G.spawnT = 0; G.rest = 0; say(`🧟 شەپۆلی ${G.wave}`); tone(150, 0.5, 'sawtooth', 0.08);
+    if (G.wave > 1) G.reserve = Math.min(240, G.reserve + 36);
+  }
+  const say = t => { $('.msg').textContent = t; G.msgT = 2; };
+
+  function clearActors() {
+    zombies.forEach(z => scene.remove(z.m)); zombies = [];
+    drops.forEach(d => scene.remove(d.m)); drops = [];
+    tracers.forEach(t => { scene.remove(t.m); t.m.geometry.dispose(); t.m.material.dispose(); }); tracers = [];
+    if (hero) scene.remove(hero);
+  }
+  function start() {
+    if (!scene) build();
+    clearActors();
+    const who = window.pkBridge?.look() || {};
+    hero = person(0xf1c27d, new T.Color(who.color || '#2a6fdb').getHex(), new T.Color(who.pants || '#1e3a8a').getHex(), false);
+    part(hero.arms[1], 0.22, 0.75, 0.22, mat(0x15171c), 0, -1.25, 0);
+    flash = new T.Mesh(new T.IcosahedronGeometry(0.3, 0), new T.MeshBasicMaterial({ color: 0xffe066 })); flash.position.set(0, -1.75, 0); flash.visible = false; hero.arms[1].add(flash);
+    scene.add(hero);
+    G = { x: 0, z: 0, yaw: 0, face: Math.PI, hp: 100, mag: GUN.mag, reserve: 96, cool: 0, reload: 0, wave: 0, queue: 0, kills: 0, cleared: 0, rest: 2.5, spawnT: 0, msgT: 0, hurt: 0, over: false, walk: 0, firing: false, keys: {}, mx: 0, my: 0, stickId: null, lookId: null, lx: 0 };
+    panel.hidden = true; say('ئامادەبە…'); resize();
+    last = performance.now(); cancelAnimationFrame(raf); raf = requestAnimationFrame(loop);
+  }
+  function finish(won) {
+    G.over = true; G.firing = false;
+    const prize = G.kills * 2 + G.cleared * 25 + (won ? 200 : 0);
+    if (prize) window.pkBridge?.pay(prize);
+    card.innerHTML = `<h2>${won ? '🚁 بردتەوە!' : '💀 زۆمبییەکان گرتیانیت'}</h2><div>🧟 کوشتنت: ${G.kills}</div><div>🌊 شەپۆلی تەواوکراو: ${G.cleared} / ${WAVES}</div><div>💵 خەڵات: +${prize}</div><button type="button" class="go" data-a="start">🔁 دووبارە</button><button type="button" data-a="quit">🏠 دەرچوون</button>`;
+    panel.hidden = false;
+  }
+
+  function shoot() {
+    if (G.reload > 0 || G.cool > 0) return;
+    if (G.mag <= 0) return reload();
+    G.mag--; G.cool = GUN.gap; flash.visible = true; G.flashT = 0.06; tone(190, 0.08, 'square', 0.09);
+    // gentle aim assist: nearest zombie in front of the camera with a clear line
+    const fx = -Math.sin(G.yaw), fz = -Math.cos(G.yaw);
+    let best = null, bd = GUN.range;
+    zombies.forEach(z => { if (z.dead) return; const dx = z.x - G.x, dz = z.z - G.z, d = Math.hypot(dx, dz); if (d < bd && (dx * fx + dz * fz) / (d || 1) > (d < 6 ? 0.2 : 0.82) && sees(G.x, G.z, z.x, z.z)) { best = z; bd = d; } });
+    let ex, ez;
+    if (best) { ex = best.x; ez = best.z; G.face = Math.atan2(ex - G.x, ez - G.z); }
+    else { G.face = Math.atan2(fx, fz); let d = 2; while (d < GUN.range && !hit(G.x + fx * d, G.z + fz * d, 0)) d += 1; ex = G.x + fx * d; ez = G.z + fz * d; }
+    const line = new T.Line(new T.BufferGeometry().setFromPoints([new T.Vector3(G.x + Math.sin(G.face) * 1.3, 2.1, G.z + Math.cos(G.face) * 1.3), new T.Vector3(ex, 2, ez)]), new T.LineBasicMaterial({ color: 0xffe58a, transparent: true }));
+    scene.add(line); tracers.push({ m: line, t: 0.09 });
+    if (best) {
+      best.hp--; best.flash = 0.12;
+      if (best.hp <= 0) {
+        best.dead = 0.001; G.kills++; tone(90, 0.2, 'sawtooth', 0.07);
+        const r = Math.random();
+        if (r < 0.3) { const med = r < 0.09, m = new T.Mesh(geo(0.7, 0.5, 0.7), new T.MeshBasicMaterial({ color: med ? 0xff4d6d : 0xfacc15 })); m.position.set(best.x, 0.5, best.z); scene.add(m); drops.push({ m, x: best.x, z: best.z, med, t: 25 }); }
+      }
+    }
+    if (G.mag <= 0) reload();
+  }
+  function reload() { if (G.reload > 0 || G.mag >= GUN.mag || G.reserve <= 0) return; G.reload = GUN.reload; tone(420, 0.1, 'triangle', 0.07); }
+
+  function update(dt, t) {
+    const k = G.keys;
+    G.yaw += ((k.ArrowLeft ? 1 : 0) - (k.ArrowRight ? 1 : 0)) * 2.4 * dt;
+    let mx = G.mx + (k.KeyD ? 1 : 0) - (k.KeyA ? 1 : 0), my = G.my + (k.KeyW || k.ArrowUp ? 1 : 0) - (k.KeyS || k.ArrowDown ? 1 : 0);
+    const ml = Math.hypot(mx, my); if (ml > 1) { mx /= ml; my /= ml; }
+    const fx = -Math.sin(G.yaw), fz = -Math.cos(G.yaw), moving = ml > 0.12;
+    if (moving) { const dx = (fx * my - fz * mx) * 6 * dt, dz = (fz * my + fx * mx) * 6 * dt; step(G, dx, dz, 0.7); G.walk += dt * 10; if (!(G.firing || k.Space)) G.face = Math.atan2(dx, dz); }
+    G.cool -= dt;
+    if (G.reload > 0) { G.reload -= dt; if (G.reload <= 0) { const n = Math.min(GUN.mag - G.mag, G.reserve); G.mag += n; G.reserve -= n; } }
+    if (G.firing || k.Space) shoot();
+    if (k.KeyR) reload();
+    // waves
+    const alive = zombies.filter(z => !z.dead).length;
+    if (G.rest > 0) { G.rest -= dt; if (G.rest <= 0) nextWave(); }
+    else {
+      G.spawnT -= dt;
+      if (G.queue > 0 && G.spawnT <= 0 && alive < 24) { if (spawn(G.wave > 1 && Math.random() < Math.min(0.45, G.wave * 0.07))) G.queue--; G.spawnT = Math.max(0.25, 0.9 - G.wave * 0.06); }
+      if (!G.queue && !alive) { G.cleared = G.wave; if (G.wave >= WAVES) return finish(true); G.rest = 8; say('✅ پشوو — ٨ چرکە'); tone(660, 0.25, 'sine', 0.09); }
+    }
+    // zombies
+    zombies.forEach(z => {
+      if (z.dead) { z.dead += dt; z.m.body.rotation.x = -Math.min(1.5, z.dead * 5); if (z.dead > 1) z.m.position.y -= dt * 2; return; }
+      const dx = G.x - z.x, dz = G.z - z.z, d = Math.hypot(dx, dz) || 1;
+      if (d > 75 && spawn(z.fast)) { z.dead = 9; return; } // left far behind: a new one appears closer
+      z.bite -= dt; z.sideT -= dt;
+      if (d > 1.5) {
+        let ux = dx / d, uz = dz / d;
+        if (z.sideT > 0) { const sx = -uz * z.side, sz = ux * z.side; ux = sx; uz = sz; }
+        const v = z.speed * (1 + G.wave * 0.02) * dt;
+        const bx = z.x, bz = z.z;
+        step(z, ux * v, uz * v, 0.6);
+        if (Math.hypot(z.x - bx, z.z - bz) < v * 0.45 && z.sideT <= 0) { z.side = Math.random() < 0.5 ? 1 : -1; z.sideT = rnd(0.6, 1.6); }
+      } else if (z.bite <= 0) {
+        z.bite = 1; G.hp -= z.fast ? 7 : 10; G.hurt = 0.5; tone(110, 0.2, 'sawtooth', 0.12); navigator.vibrate?.(90);
+      }
+      z.flash -= dt;
+      z.m.position.set(z.x, 0, z.z); z.m.rotation.y = Math.atan2(dx, dz);
+      z.m.scale.setScalar(z.flash > 0 ? 1.12 : 1);
+      const sw = Math.sin(t * z.speed * 3 + z.ph) * 0.6; z.m.legs[0].rotation.x = sw; z.m.legs[1].rotation.x = -sw;
+    });
+    zombies = zombies.filter(z => { if (z.dead > 1.8) { scene.remove(z.m); return false; } return true; });
+    drops = drops.filter(d => {
+      d.t -= dt; d.m.rotation.y += dt * 3;
+      if (Math.hypot(d.x - G.x, d.z - G.z) < 1.5) { if (d.med) G.hp = Math.min(100, G.hp + 30); else G.reserve = Math.min(240, G.reserve + 24); tone(1200, 0.12, 'sine', 0.09); d.t = 0; }
+      if (d.t > 0) return true; scene.remove(d.m); return false;
+    });
+    tracers = tracers.filter(o => { o.t -= dt; o.m.material.opacity = Math.max(0, o.t / 0.09); if (o.t > 0) return true; scene.remove(o.m); o.m.geometry.dispose(); o.m.material.dispose(); return false; });
+    if (G.hp <= 0) { G.hp = 0; finish(false); }
+    hero.position.set(G.x, 0, G.z); hero.rotation.y = G.face;
+    const sw = moving ? Math.sin(G.walk) * 0.7 : 0; hero.legs[0].rotation.x = sw; hero.legs[1].rotation.x = -sw; hero.arms[0].rotation.x = -sw;
+    hero.arms[1].rotation.x = G.firing || k.Space || G.cool > -0.6 ? -1.55 : sw;
+    G.flashT -= dt; if (G.flashT <= 0) flash.visible = false;
+  }
+
+  function draw(dt) {
+    let dist = 9; const bx = Math.sin(G.yaw), bz = Math.cos(G.yaw);
+    for (let d = 1.5; d <= 9; d += 0.5) if (hit(G.x + bx * d, G.z + bz * d, 0.3)) { dist = Math.max(2.5, d - 0.6); break; }
+    cam.position.set(G.x + bx * dist, 4.2 + (9 - dist) * 0.55 + dist * 0.2, G.z + bz * dist);
+    cam.lookAt(G.x - bx * 4, 1.8, G.z - bz * 4);
+    lamp.position.set(G.x - bx * 2, 4, G.z - bz * 2);
+    ren.render(scene, cam);
+    G.hurt -= dt; $('.red').style.opacity = Math.max(0, G.hurt * 2);
+    G.msgT -= dt; if (G.msgT <= 0) $('.msg').textContent = '';
+    const set = (s, v) => { const e = $(s); if (e.textContent !== v) e.textContent = v; };
+    set('.t1', `🌊 ${G.wave}/${WAVES}  |  🧟 ${G.queue + zombies.filter(z => !z.dead).length}  |  💀 ${G.kills}`);
+    set('.t2', `❤️ ${G.hp}  |  ${G.reload > 0 ? '🔄 پڕکردنەوە…' : `🔫 ${G.mag} / ${G.reserve}`}`);
+    $('.hp i').style.width = G.hp + '%'; $('.hp i').style.background = G.hp > 35 ? '#22c55e' : '#ef4444';
+    const m = mapC, S = 104, R = 55, k = S / (R * 2);
+    m.clearRect(0, 0, S, S); m.save(); m.translate(S / 2, S / 2); m.rotate(G.yaw); m.scale(k, k); m.translate(-G.x, -G.z);
+    m.fillStyle = '#5a6490'; blocks.forEach(b => { if (Math.abs(b.x0 - G.x) < R * 1.6 && Math.abs(b.z0 - G.z) < R * 1.6) m.fillRect(b.x0, b.z0, b.x1 - b.x0, b.z1 - b.z0); });
+    m.fillStyle = '#ff4444'; zombies.forEach(z => { if (!z.dead) m.fillRect(z.x - 2, z.z - 2, 4, 4); });
+    drops.forEach(d => { m.fillStyle = d.med ? '#ff8fab' : '#facc15'; m.fillRect(d.x - 2, d.z - 2, 4, 4); });
+    m.restore(); m.fillStyle = '#4ade80'; m.beginPath(); m.moveTo(S / 2, S / 2 - 6); m.lineTo(S / 2 + 5, S / 2 + 5); m.lineTo(S / 2 - 5, S / 2 + 5); m.fill();
+  }
+  function loop(now) {
+    if (root.hidden) return;
+    raf = requestAnimationFrame(loop);
+    const dt = Math.min(0.05, Math.max(0, (now - last) / 1000)); last = now;
+    if (!G) return;
+    if (!G.over && panel.hidden) update(dt, now / 1000);
+    draw(dt);
+  }
+  function resize() {
+    if (!ren || root.hidden) return;
+    const w = root.clientWidth, h = root.clientHeight;
+    ren.setPixelRatio(Math.min(window.devicePixelRatio || 1, window.pkQuality === 'low' ? 1 : 1.5));
+    ren.setSize(w, h, false); cam.aspect = w / h; cam.fov = w < h ? 72 : 60; cam.updateProjectionMatrix();
+  }
+  window.addEventListener('resize', () => setTimeout(resize, 50));
+
+  function openMode() {
+    wasLobby = document.body.classList.contains('in-lobby');
+    document.body.classList.remove('in-lobby'); // lets the phone turn to landscape
+    document.body.classList.add('rl-on');       // quiets the lobby music
+    window.pkZOn = true; G = null;
+    card.innerHTML = '<h2>🧟 شەوی زۆمبی</h2><div>🕹️ پەنجەی چەپ: ڕۆیشتن<br>👉 ڕاکێشان لە لای ڕاست: سووڕاندنی کامێرا<br>🔫 دەستت لەسەر دوگمە ڕابگرە بۆ تەقە<br>🟨 فیشەک &nbsp; 🟥 دەرمان<br>١٠ شەپۆل ڕزگارت بێت!</div><button type="button" class="go" data-a="start">▶️ دەست پێ بکە</button><button type="button" data-a="quit">گەڕانەوە</button>';
+    panel.hidden = false; root.hidden = false;
+  }
+  function quit() {
+    cancelAnimationFrame(raf); if (scene) clearActors(); G = null;
+    root.hidden = true; window.pkZOn = false;
+    document.body.classList.remove('rl-on'); if (wasLobby) document.body.classList.add('in-lobby');
+  }
+
+  card.addEventListener('click', e => { const a = e.target.closest('button')?.dataset.a; if (a === 'start') start(); else if (a === 'quit') quit(); });
+  $('.quit').addEventListener('click', quit);
+  const stick = $('.stick i');
+  view.addEventListener('pointerdown', e => {
+    if (!G) return; view.setPointerCapture?.(e.pointerId);
+    const r = root.getBoundingClientRect();
+    if (e.offsetX < r.width / 2 && G.stickId === null) { G.stickId = e.pointerId; G.ox = e.offsetX; G.oy = e.offsetY; }
+    else if (G.lookId === null) { G.lookId = e.pointerId; G.lx = e.offsetX; }
+  });
+  const move = e => {
+    if (!G) return;
+    if (e.pointerId === G.stickId) { let x = (e.offsetX - G.ox) / 45, y = (e.offsetY - G.oy) / 45; const l = Math.hypot(x, y); if (l > 1) { x /= l; y /= l; } G.mx = x; G.my = -y; stick.style.transform = `translate(${x * 34}px,${y * 34}px)`; }
+    else if (e.pointerId === G.lookId) { G.yaw -= (e.offsetX - G.lx) * 0.008; G.lx = e.offsetX; }
+  };
+  const up = e => { if (!G) return; if (e.pointerId === G.stickId) { G.stickId = null; G.mx = G.my = 0; stick.style.transform = ''; } if (e.pointerId === G.lookId) G.lookId = null; };
+  view.addEventListener('pointermove', move); view.addEventListener('pointerup', up); view.addEventListener('pointercancel', up);
+  const fire = $('.fire');
+  fire.addEventListener('pointerdown', e => { e.preventDefault(); fire.setPointerCapture?.(e.pointerId); if (G) G.firing = true; });
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(n => fire.addEventListener(n, () => { if (G) G.firing = false; }));
+  $('.rel').addEventListener('pointerdown', e => { e.preventDefault(); if (G && !G.over) reload(); });
+  ['keydown', 'keyup'].forEach(n => window.addEventListener(n, e => { if (root.hidden || !G) return; G.keys[e.code] = n === 'keydown'; e.preventDefault(); e.stopPropagation(); }, true));
+  window.__zb = () => ({ G, zombies, ren, start, blocks });
 })();
 </script>
 </body>
